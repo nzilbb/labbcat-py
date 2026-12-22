@@ -219,8 +219,8 @@ class LabbcatEdit(LabbcatView):
                 parameterValues[parameter["name"]] = parameter["value"]
             if transcriptType != None:
                 parameterValues["labbcat_transcript_type"] = transcriptType
-            if episode != None:
-                parameterValues["labbcat_episode"] = episode
+            if corpus != None:
+                parameterValues["labbcat_corpus"] = corpus
             if episode != None:
                 parameterValues["labbcat_episode"] = episode
             response = self.transcriptUploadParameters(id, parameterValues)
