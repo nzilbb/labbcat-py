@@ -1,6 +1,32 @@
 import os
+from contextlib import ExitStack
 from labbcat.LabbcatView import LabbcatView
 from labbcat.ResponseException import ResponseException
+
+
+_MEDIA_TYPES = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".aif": "audio/aiff",
+    ".au": "audio/basic",
+    ".oga": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".mp4": "video/mp4",
+    ".mpg": "video/mpeg",
+    ".mpeg": "video/mpeg",
+    ".avi": "video/avi",
+    ".mov": "video/quicktime",
+    ".wma": "audio/x-ms-wma",
+    ".wmv": "video/x-ms-wmv",
+    ".ogv": "video/ogg",
+    ".ogg": "video/ogg",
+    ".webm": "video/webm",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".png": "image/png",
+}
 
 class LabbcatEdit(LabbcatView):
     """ API for querying and updating a `LaBB-CAT <https://labbcat.canterbury.ac.nz>`_
@@ -42,8 +68,9 @@ class LabbcatEdit(LabbcatView):
         :param transcript: The path to the transcript to upload.
         :type transcript: str
         
-        :param media: The path to media to upload, if any. 
-        :type media: str
+        :param media: A media path, a list or tuple of paths for the same track,
+                      or None. For example, ["interview.wav", "interview.mp4"].
+        :type media: str, list, tuple or None
 
         :param merge: Whether the upload corresponds to updates to an existing transcript
                       (True) or a new transcript (False).
@@ -91,53 +118,35 @@ class LabbcatEdit(LabbcatView):
         params = {}
         if merge:
             params["merge"] = "true"
-        
-        transcriptName = os.path.basename(transcript)
-        files = []
-        f = open(transcript, 'rb')
-        contentType = "application/octet-stream"
-        if transcriptName.endswith(".txt"): contentType = "text/plain"
-        files.append(("transcript", (transcriptName, f, contentType)))
-        if self.verbose: print("transcript: " + transcriptName + " - " + contentType)
-        
-        if media != None:
-            if trackSuffix == None: trackSuffix = ""
-            mediaName = os.path.basename(media)
-            mediaContentType = "application/octet-stream"
-            extension = ""
-            if mediaName.rfind(".") > 0:
-                extension = mediaName[mediaName.rfind("."):]
-            match extension:
-                case "wav": mediaContentType = "audio/wav"
-                case "mp3": mediaContentType = "audio/mpeg"
-                case "aif": mediaContentType = "audio/aiff"
-                case "au": mediaContentType = "audio/basic"
-                case "oga": mediaContentType = "audio/ogg"
-                case "m4a": mediaContentType = "audio/mp4"
-                case "flac": mediaContentType = "audio/flac"
-                case "mp4": mediaContentType = "video/mp4"
-                case "mpg": mediaContentType = "video/mpeg"
-                case "mpeg": mediaContentType = "video/mpeg"
-                case "avi": mediaContentType = "video/avi"
-                case "mov": mediaContentType = "video/quicktime"
-                case "wma": mediaContentType = "audio/x-ms-wma"
-                case "wmv": mediaContentType = "video/x-ms-wmv"
-                case "ogv": mediaContentType = "video/ogg"
-                case "ogg": mediaContentType = "video/ogg"
-                case "webm": mediaContentType = "video/webm"
-                case "jpg": mediaContentType = "image/jpeg"
-                case "jpeg": mediaContentType = "image/jpeg"
-                case "gif": mediaContentType = "image/gif"
-                case "png": mediaContentType = "image/png"
-            files.append(
-                ("media"+trackSuffix, (mediaName, open(media, 'rb'), mediaContentType)))
-            if self.verbose: print("media"+trackSuffix+": " + mediaName + " - " + contentType)
-        try:
-            return(self._postMultipartRequest(
-                self._labbcatUrl("api/edit/transcript/upload"), params, files))
-        finally:
-            f.close()
-        
+        return self._postTranscriptFiles(
+            self._labbcatUrl("api/edit/transcript/upload"), params, transcript, media, trackSuffix)
+
+    def _postTranscriptFiles(self, url, params, transcript, media, trackSuffix, legacy=False):
+        # Both endpoints accept repeated multipart fields for the same track.
+        suffix = trackSuffix or ""
+        transcriptField = "uploadfile1_0" if legacy else "transcript"
+        mediaField = "uploadmedia" + suffix + "1" if legacy else "media" + suffix
+        if media is None:
+            media = []
+        elif not isinstance(media, (list, tuple)):
+            media = [media]
+
+        with ExitStack() as stack:
+            transcriptName = os.path.basename(transcript)
+            contentType = "text/plain" if transcriptName.endswith(".txt") else "application/octet-stream"
+            f = stack.enter_context(open(transcript, 'rb'))
+            files = [(transcriptField, (transcriptName, f, contentType))]
+            if self.verbose: print(transcriptField + ": " + transcriptName + " - " + contentType)
+
+            for path in media:
+                mediaName = os.path.basename(path)
+                extension = os.path.splitext(mediaName)[1].lower()
+                mediaContentType = _MEDIA_TYPES.get(extension, "application/octet-stream")
+                f = stack.enter_context(open(path, 'rb'))
+                files.append((mediaField, (mediaName, f, mediaContentType)))
+                if self.verbose: print(mediaField + ": " + mediaName + " - " + mediaContentType)
+            return self._postMultipartRequest(url, params, files)
+
     def transcriptUploadParameters(self, id, parameters):
         """ The second part of a transcript upload process started by a call to
         `transcriptUpload() <#labbcat.LabbcatEdit.transcriptUpload>`_, which specifies values
@@ -188,8 +197,9 @@ class LabbcatEdit(LabbcatView):
         :param transcript: The path to the transcript to upload.
         :type transcript: str
         
-        :param media: The path to media to upload, if any. 
-        :type media: str
+        :param media: A media path, a list or tuple of paths for the same track,
+                      or None. For example, ["interview.wav", "interview.mp4"].
+        :type media: str, list, tuple or None
         
         :param trackSuffix: The track suffix for the media, which can be None.
         :type trackSuffix: str
@@ -210,53 +220,39 @@ class LabbcatEdit(LabbcatView):
         """
         try:
             response = self.transcriptUpload(transcript, media, False, trackSuffix)
-            id = response["id"]
-            parameters = response["parameters"]
-            
-            # set parameters with default values
-            parameterValues = {}
-            for parameter in parameters:
-                parameterValues[parameter["name"]] = parameter["value"]
-            if transcriptType != None:
-                parameterValues["labbcat_transcript_type"] = transcriptType
-            if corpus != None:
-                parameterValues["labbcat_corpus"] = corpus
-            if episode != None:
-                parameterValues["labbcat_episode"] = episode
-            response = self.transcriptUploadParameters(id, parameterValues)
-            return(response["transcripts"])
-        
         except ResponseException as x:
-            # fall back to old API
+            # Only retry if the server lacks the new upload endpoint.
+            if x.response is None or x.response.httpStatus != 404:
+                raise
             params = {
                 "todo" : "new",
                 "auto" : "true",
                 "transcript_type" : transcriptType,
                 "corpus" : corpus,
                 "episode" : episode }
-            
-            transcriptName = os.path.basename(transcript)
-            files = []
-            f = open(transcript, 'rb')
-            files.append(("uploadfile1_0", (transcriptName, f), contentType))
-        
-            if media != None:
-                if trackSuffix == None: trackSuffix = ""
-                mediaName = os.path.basename(media)
-                files.append(
-                    ("uploadmedia"+trackSuffix+"1",
-                     (mediaName, open(media, 'rb'), mediaContentType)))
-            
-            try:
-                model = self._postMultipartRequest(
-                    self._labbcatUrl("edit/transcript/new"), params, files)
-                if not "result" in model:
-                    raise ResponseException("Malformed response model, no result: " + str(model))
-                else:
-                    return(model["result"])
-            finally:
-                f.close()
-        
+            model = self._postTranscriptFiles(
+                self._labbcatUrl("edit/transcript/new"), params, transcript, media, trackSuffix,
+                legacy=True)
+            if "result" not in model:
+                raise ResponseException("Malformed response model, no result: " + str(model))
+            return model["result"]
+
+        id = response["id"]
+        parameters = response["parameters"]
+
+        # set parameters with default values
+        parameterValues = {}
+        for parameter in parameters:
+            parameterValues[parameter["name"]] = parameter["value"]
+        if transcriptType != None:
+            parameterValues["labbcat_transcript_type"] = transcriptType
+        if corpus != None:
+            parameterValues["labbcat_corpus"] = corpus
+        if episode != None:
+            parameterValues["labbcat_episode"] = episode
+        response = self.transcriptUploadParameters(id, parameterValues)
+        return(response["transcripts"])
+
     def updateTranscript(self, transcript, suppressGeneration=False):
         """ Uploads a new version of an existing transcript.
         
